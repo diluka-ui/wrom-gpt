@@ -30,19 +30,27 @@
 
     // ---------- apps that can be opened ----------
 
+    const enc = encodeURIComponent;
+
     const APPS = {
-        youtube:   { name: "YouTube",    url: "https://www.youtube.com/",     pkg: "com.google.android.youtube",
-                     search: q => "https://www.youtube.com/results?search_query=" + encodeURIComponent(q) },
-        whatsapp:  { name: "WhatsApp",   url: "https://wa.me/",               pkg: "com.whatsapp" },
-        facebook:  { name: "Facebook",   url: "https://www.facebook.com/",    pkg: "com.facebook.katana" },
-        instagram: { name: "Instagram",  url: "https://www.instagram.com/",   pkg: "com.instagram.android" },
-        telegram:  { name: "Telegram",   url: "https://t.me/",                pkg: "org.telegram.messenger" },
-        twitter:   { name: "X (Twitter)", url: "https://x.com/",              pkg: "com.twitter.android" },
-        tiktok:    { name: "TikTok",     url: "https://www.tiktok.com/",      pkg: "com.zhiliaoapp.musically" },
-        spotify:   { name: "Spotify",    url: "https://open.spotify.com/",    pkg: "com.spotify.music" },
-        maps:      { name: "Google Maps", url: "https://www.google.com/maps", pkg: "com.google.android.apps.maps" },
-        gmail:     { name: "Gmail",      url: "https://mail.google.com/",     pkg: "com.google.android.gm" },
-        playstore: { name: "Play Store", url: "https://play.google.com/store", pkg: "com.android.vending" }
+        youtube:   { name: "YouTube",     url: "https://www.youtube.com/",      pkg: "com.google.android.youtube",
+                     search: q => "https://www.youtube.com/results?search_query=" + enc(q) },
+        whatsapp:  { name: "WhatsApp",    url: "https://wa.me/",                pkg: "com.whatsapp" },
+        facebook:  { name: "Facebook",    url: "https://www.facebook.com/",     pkg: "com.facebook.katana",
+                     search: q => "https://www.facebook.com/search/top?q=" + enc(q) },
+        instagram: { name: "Instagram",   url: "https://www.instagram.com/",    pkg: "com.instagram.android" },
+        telegram:  { name: "Telegram",    url: "https://t.me/",                 pkg: "org.telegram.messenger" },
+        twitter:   { name: "X (Twitter)", url: "https://x.com/",                pkg: "com.twitter.android",
+                     search: q => "https://x.com/search?q=" + enc(q) },
+        tiktok:    { name: "TikTok",      url: "https://www.tiktok.com/",       pkg: "com.zhiliaoapp.musically",
+                     search: q => "https://www.tiktok.com/search?q=" + enc(q) },
+        spotify:   { name: "Spotify",     url: "https://open.spotify.com/",     pkg: "com.spotify.music",
+                     search: q => "https://open.spotify.com/search/" + enc(q) },
+        maps:      { name: "Google Maps", url: "https://www.google.com/maps",   pkg: "com.google.android.apps.maps" },
+        gmail:     { name: "Gmail",       url: "https://mail.google.com/",      pkg: "com.google.android.gm" },
+        playstore: { name: "Play Store",  url: "https://play.google.com/store", pkg: "com.android.vending",
+                     search: q => "https://play.google.com/store/search?q=" + enc(q) + "&c=apps",
+                     market: q => "search?q=" + enc(q) + "&c=apps" }
     };
 
     const APP_ALIASES = {
@@ -56,12 +64,19 @@
         const app = APPS[key];
         if (!app) return null;
 
+        // Play Store search uses its own market:// address
+        if (query && app.market) {
+            return "intent://" + app.market(query) +
+                "#Intent;scheme=market;package=" + app.pkg +
+                ";S.browser_fallback_url=" + enc(app.search(query)) + ";end";
+        }
+
         const target = (query && app.search) ? app.search(query) : app.url;
         const u = new URL(target);
 
         return "intent://" + u.host + u.pathname + u.search +
             "#Intent;scheme=https;package=" + app.pkg +
-            ";S.browser_fallback_url=" + encodeURIComponent(target) + ";end";
+            ";S.browser_fallback_url=" + enc(target) + ";end";
     }
 
     // ---------- turn raw AI JSON into a safe action ----------
@@ -467,6 +482,181 @@
     }
 
 
+    // ---------- phone access consent (asked once, after login) ----------
+
+    const CONSENT_PREFIX = "wrom_phone_access_";
+
+    const ACTION_GROUP = {
+        call: "apps", sms: "apps", whatsapp: "apps", email: "apps", openapp: "apps",
+        maps: "apps", directions: "apps", alarm: "apps",
+        reminder: "device", copy: "device", share: "device", notifications: "device",
+        camera: "pickers", microphone: "pickers", contacts: "pickers", file: "pickers",
+        location: "location"
+    };
+
+    // these need a fresh tap by the user (browser rule), the others do not
+    const GESTURE_TYPES = new Set([
+        "call", "sms", "whatsapp", "email", "openapp", "maps", "directions", "alarm",
+        "share", "notifications", "camera", "microphone", "contacts", "file"
+    ]);
+
+    function currentUserId() {
+        try { return typeof cloudUserId !== "undefined" ? cloudUserId : null; }
+        catch (e) { return null; }
+    }
+
+    function readConsent() {
+        const uid = currentUserId();
+        if (!uid) return null;
+
+        try { return JSON.parse(localStorage.getItem(CONSENT_PREFIX + uid) || "null"); }
+        catch (e) { return null; }
+    }
+
+    function writeConsent(value) {
+        const uid = currentUserId();
+        if (!uid) return;
+
+        try { localStorage.setItem(CONSENT_PREFIX + uid, JSON.stringify(value)); } catch (e) {}
+    }
+
+    function openConsentDialog() {
+
+        if (document.getElementById("phoneAccessDialog")) return;
+
+        const saved = readConsent();
+        const groups = (saved && saved.groups) || { apps: true, device: true, pickers: true, location: false };
+
+        const overlay = document.createElement("div");
+        overlay.id = "phoneAccessDialog";
+        overlay.style.cssText =
+            "position:fixed;inset:0;z-index:6000;display:flex;align-items:center;" +
+            "justify-content:center;padding:18px;background:rgba(3,9,6,.92);overflow-y:auto;";
+
+        const box = document.createElement("div");
+        box.style.cssText =
+            "width:100%;max-width:420px;margin:auto;padding:24px 20px;border-radius:22px;" +
+            "background:#0d1913;border:1px solid rgba(54,230,138,.3);color:#f2fff6;";
+
+        const title = document.createElement("div");
+        title.textContent = "Allow WROM GPT to use your phone?";
+        title.style.cssText = "font-size:17px;font-weight:bold;color:#a2ffc4;margin-bottom:8px;";
+
+        const intro = document.createElement("div");
+        intro.textContent =
+            "Allow once, and the AI can carry out your requests (open apps, start a call, " +
+            "prepare a message, set reminders) without asking you every time. " +
+            "You still press Send / Call yourself in the other app. You can change this any time in Settings.";
+        intro.style.cssText = "font-size:12px;line-height:1.7;color:#8ba697;margin-bottom:14px;";
+
+        box.appendChild(title);
+        box.appendChild(intro);
+
+        const options = [
+            ["apps", "Apps, calls, messages, maps", "Open apps, call, SMS, WhatsApp, email, maps, alarm"],
+            ["device", "Reminders and sharing", "Reminders, notifications, copy text, share"],
+            ["pickers", "Camera, microphone, contacts, files", "Opens the picker, you choose what to share"],
+            ["location", "Share my location with the AI", "Your GPS location is sent to the AI automatically"]
+        ];
+
+        const state = Object.assign({}, groups);
+
+        options.forEach(([key, name, desc]) => {
+
+            const row = document.createElement("label");
+            row.style.cssText =
+                "display:flex;gap:12px;align-items:flex-start;padding:11px 12px;margin-bottom:8px;" +
+                "border-radius:12px;background:#12231a;border:1px solid rgba(160,255,190,.12);cursor:pointer;";
+
+            const check = document.createElement("input");
+            check.type = "checkbox";
+            check.checked = !!state[key];
+            check.style.cssText = "margin-top:3px;width:18px;height:18px;accent-color:#36e68a;";
+            check.onchange = () => { state[key] = check.checked; };
+
+            const text = document.createElement("div");
+
+            const n = document.createElement("div");
+            n.textContent = name;
+            n.style.cssText = "font-size:13px;font-weight:bold;";
+
+            const d = document.createElement("div");
+            d.textContent = desc;
+            d.style.cssText = "font-size:11px;color:#8ba697;margin-top:3px;line-height:1.5;";
+
+            text.appendChild(n);
+            text.appendChild(d);
+            row.appendChild(check);
+            row.appendChild(text);
+            box.appendChild(row);
+        });
+
+        const note = document.createElement("div");
+        note.textContent =
+            "For safety, actions are always asked first when the answer used web search or an uploaded file.";
+        note.style.cssText = "font-size:11px;color:#8ba697;line-height:1.6;margin:6px 2px 14px;";
+        box.appendChild(note);
+
+        const buttons = document.createElement("div");
+        buttons.style.cssText = "display:flex;gap:10px;";
+
+        const allow = document.createElement("button");
+        allow.type = "button";
+        allow.textContent = "Allow access";
+        allow.style.cssText =
+            "flex:1;padding:13px;border-radius:12px;background:#36e68a;color:#06140b;font-weight:bold;font-size:13px;";
+        allow.onclick = () => {
+            writeConsent({ v: 1, declined: false, groups: state, at: Date.now() });
+            overlay.remove();
+            showNotice("Phone access saved.");
+        };
+
+        const later = document.createElement("button");
+        later.type = "button";
+        later.textContent = "Not now";
+        later.style.cssText =
+            "padding:13px 18px;border-radius:12px;background:transparent;color:#8ba697;" +
+            "border:1px solid rgba(160,255,190,.18);font-size:13px;";
+        later.onclick = () => {
+            writeConsent({ v: 1, declined: true, groups: state, at: Date.now() });
+            overlay.remove();
+        };
+
+        buttons.appendChild(allow);
+        buttons.appendChild(later);
+        box.appendChild(buttons);
+
+        overlay.appendChild(box);
+        document.body.appendChild(overlay);
+    }
+
+    // ask once for each account, right after login
+    let askedFor = null;
+
+    setInterval(() => {
+        const uid = currentUserId();
+
+        if (uid && uid !== askedFor) {
+            askedFor = uid;
+            if (!readConsent()) openConsentDialog();
+        }
+    }, 1000);
+
+    // Settings panel button
+    const settingsPanel = document.getElementById("settingsPanel");
+
+    if (settingsPanel) {
+        const accessButton = document.createElement("button");
+        accessButton.type = "button";
+        accessButton.textContent = "Phone access (AI actions)";
+        accessButton.onclick = () => {
+            document.querySelectorAll(".side-panel").forEach(p => p.classList.remove("show"));
+            openConsentDialog();
+        };
+        settingsPanel.appendChild(accessButton);
+    }
+
+
     // ---------- action cards ----------
 
     function buildCards(actions) {
@@ -510,19 +700,37 @@
             dismiss.className = "action-dismiss";
             dismiss.textContent = "Dismiss";
 
-            allow.onclick = async () => {
+            // runs the action; auto = started without a tap (saved permission)
+            card.runIt = async function (auto) {
+
                 allow.disabled = true;
 
                 try {
                     await runAction(action);
+
                     card.classList.add("done");
-                    buttons.textContent = "Done";
+                    buttons.innerHTML = "";
+
+                    const done = document.createElement("span");
+                    done.textContent = auto ? "Done automatically" : "Done";
+                    buttons.appendChild(done);
+
+                    if (auto) {
+                        const again = document.createElement("button");
+                        again.type = "button";
+                        again.className = "action-dismiss";
+                        again.textContent = "Open again";
+                        again.onclick = () => runAction(action);
+                        buttons.appendChild(again);
+                    }
+
                 } catch (error) {
                     allow.disabled = false;
                     showNotice("Could not complete: " + (error && error.message ? error.message : "error"));
                 }
             };
 
+            allow.onclick = () => card.runIt(false);
             dismiss.onclick = () => card.remove();
 
             buttons.appendChild(allow);
@@ -532,6 +740,36 @@
         });
 
         return wrap;
+    }
+
+    // run cards automatically when the user allowed it at login
+    function autoRun(wrap, actions) {
+
+        const consent = readConsent();
+
+        if (!consent || consent.declined || !consent.groups) return;
+
+        let usedTap = false;
+
+        Array.from(wrap.children).forEach((card, i) => {
+
+            const action = actions[i];
+
+            if (!action || !card.runIt) return;
+            if (!consent.groups[ACTION_GROUP[action.type]]) return;
+
+            if (GESTURE_TYPES.has(action.type)) {
+
+                // the browser only allows this right after a tap by the user
+                const active = navigator.userActivation && navigator.userActivation.isActive;
+
+                if (usedTap || !active) return;
+
+                usedTap = true;
+            }
+
+            card.runIt(true);
+        });
     }
 
 
@@ -569,11 +807,15 @@
         maps: ["google maps", "maps"], gmail: ["gmail"], playstore: ["play store", "playstore"]
     };
 
+    function wordsPattern(words) {
+        return words.map(w => w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+    }
+
     function parseQuickCommand(text) {
 
         const t = String(text || "").toLowerCase().trim();
 
-        if (!t || t.length > 50) return null;
+        if (!t || t.length > 100) return null;
         if (/\?|\b(how|why|what|when|which|where|kohomada|mokakda|mokada)\b/.test(t)) return null;
 
         const call = t.match(/^(call|dial)\s+(\+?[0-9][0-9\s()-]{3,18})$/);
@@ -583,6 +825,37 @@
             return phoneOk(number) ? { type: "call", number } : null;
         }
 
+        // "play store eke whatsapp search karanna", "open youtube and search baila"
+        for (const key of Object.keys(QUICK_WORDS)) {
+
+            if (!APPS[key].search) continue;
+
+            const w = wordsPattern(QUICK_WORDS[key]);
+
+            let m = t.match(new RegExp("^(?:open\\s+)?(?:" + w + ")\\s*(?:app)?\\s*(?:and|eke|eken|ekata|eka)?\\s*(?:search|hoyanna)\\s+(?:for\\s+)?(.+)$"));
+
+            if (!m) {
+                m = t.match(new RegExp("^(?:open\\s+)?(?:" + w + ")\\s*(?:app)?\\s*(?:eke|eken|ekata|eka)?\\s+(.+?)\\s+(?:search\\s*karanna|search\\s*kara|hoyanna|hoya\\s*ganna)$"));
+            }
+
+            if (!m) {
+                m = t.match(new RegExp("^(?:open\\s+)?(?:" + w + ")\\s*(?:app)?\\s*(?:eka|eke)?\\s*(?:open\\s*(?:karala|kara)|open)\\s*(?:and|karala|kara)?\\s*(.+?)\\s+(?:search\\s*karanna|search\\s*kara|hoyanna)$"));
+            }
+
+            if (m && m[1]) {
+                // remove leftover words such as "open karala" before the search text
+                const query = m[1].trim()
+                    .replace(/^(?:open\s*(?:karala|kara)?|and|karala|kara)\s+/i, "")
+                    .trim()
+                    .slice(0, 100);
+
+                if (query.length > 1) {
+                    return { type: "openapp", app: key, query };
+                }
+            }
+        }
+
+        if (t.length > 50) return null;
         if (!/\b(open|launch|start)\b/.test(t)) return null;
 
         for (const key of Object.keys(QUICK_WORDS)) {
@@ -593,6 +866,10 @@
 
         return null;
     }
+
+    let hadAttachment = false;
+    let regenerating = false;
+    let freshReply = false;
 
     const originalSend = window.sendMessage;
 
@@ -608,14 +885,33 @@
 
                 showNotice(command.type === "call"
                     ? "Opening the dialer..."
-                    : "Opening " + APPS[command.app].name + "...");
+                    : command.query
+                        ? "Searching " + APPS[command.app].name + "..."
+                        : "Opening " + APPS[command.app].name + "...");
 
                 runAction(command);
                 return;
             }
         }
 
+        regenerating = isRegenerate === true;
+        hadAttachment = !!(selectedMedia || selectedDocument);
+
         return originalSend.apply(this, arguments);
+    };
+
+    // only brand new replies may auto-run (never old chats loaded from history)
+    const originalAddMessage = window.addMessage;
+
+    window.addMessage = function (text, type, index) {
+
+        freshReply = type === "ai" && (index === undefined || index === null);
+
+        try {
+            return originalAddMessage.apply(this, arguments);
+        } finally {
+            freshReply = false;
+        }
     };
 
     const originalRender = window.renderAIContent;
@@ -627,7 +923,16 @@
         const container = originalRender(cleaned);
 
         if (actions.length) {
-            container.appendChild(buildCards(actions));
+
+            const wrap = buildCards(actions);
+            container.appendChild(wrap);
+
+            // never auto-run when web search or an uploaded file shaped the answer
+            const usedWeb = /\*\*Sources:\*\*/.test(String(text || ""));
+
+            if (freshReply && !usedWeb && !hadAttachment && !regenerating) {
+                setTimeout(() => autoRun(wrap, actions), 0);
+            }
         }
 
         return container;
