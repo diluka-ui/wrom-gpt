@@ -103,7 +103,7 @@ input.search:focus { border-color: var(--green); }
   <div class="status" id="statusPills"></div>
 
   <h2>USERS</h2>
-  <input class="search" id="userSearch" type="search" placeholder="Search users by email...">
+  <input class="search" id="userSearch" type="search" placeholder="Search by email, name or country...">
   <div id="usersList"></div>
 
 </main>
@@ -228,7 +228,7 @@ function renderUsers() {
   list.innerHTML = "";
 
   var users = allUsers.filter(function (u) {
-    return !q || u.email.toLowerCase().indexOf(q) !== -1;
+    return !q || (u.email + " " + (u.name || "") + " " + (u.country || "")).toLowerCase().indexOf(q) !== -1;
   });
 
   if (!users.length) {
@@ -257,6 +257,8 @@ function renderUsers() {
     var meta = document.createElement("div");
     meta.className = "meta";
     meta.textContent =
+      "Name: " + (u.name || "not filled") + "  |  Country: " + (u.country || "-") + "\n" +
+      "Job: " + (u.job || "-") + "  |  Age: " + (u.age === null || u.age === undefined ? "-" : u.age) + "\n" +
       "Joined: " + fmt(u.created_at) + "\n" +
       "Last login: " + fmt(u.last_sign_in_at) + "\n" +
       "Sign-in: " + u.provider + "  |  Memories: " + u.memories;
